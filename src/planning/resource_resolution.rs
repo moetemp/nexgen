@@ -175,6 +175,8 @@ pub enum ResolvedResourceBindingSource {
     ResultField {
         field_name: String,
         proto_field_name: String,
+        /// A proto `bool` without presence, so its `false` and unset look the same.
+        bool_without_presence: bool,
     },
 }
 
@@ -716,6 +718,9 @@ fn bind_resource_return_field(
         find_visible_message_field(spec, descriptors, output_message_name, field_name)?
     {
         return Ok(ResolvedResourceBindingSource::ResultField {
+            bool_without_presence: descriptors.message(output_message_name).is_some_and(
+                |message| super::proto::bool_without_presence(message, &field.proto_name),
+            ),
             field_name: field.api_name,
             proto_field_name: field.proto_name,
         });

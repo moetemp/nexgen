@@ -4501,10 +4501,16 @@ fn resource_return_binding_expr(
         }
         ResolvedResourceBindingSource::ResultField {
             proto_field_name: wire_field_name,
+            bool_without_presence,
             ..
         } => {
             let expr = format!("{result_expr}.{}", csharp_type_name(wire_field_name));
-            optional_resource_binding_expr(resource, binding, expr, api_plan)
+            if binding.optional && *bool_without_presence {
+                // The response model reads `false` as null, and the wire always has a value.
+                format!("{expr} ?? false")
+            } else {
+                optional_resource_binding_expr(resource, binding, expr, api_plan)
+            }
         }
     }
 }

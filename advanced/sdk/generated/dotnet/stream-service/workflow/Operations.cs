@@ -136,7 +136,7 @@ namespace Temporalio.Workflows
         {
             var client = Workflow.CreateNexusWorkflowClient("temporal.api.streamservice.v1.StreamService", StreamServiceEndpoint);
             var result = await client.ExecuteNexusOperationAsync<CreateStreamResult<TBody>>("CreateStream", request).ConfigureAwait(true);
-            return new Stream<TBody>((result.Ref ?? throw new System.InvalidOperationException("CreateStream answered without `ref`")), result.Created);
+            return new Stream<TBody>((result.Ref ?? throw new System.InvalidOperationException("CreateStream answered without `ref`")), result.Created ?? false);
         }
 
         /// <param name="options">Create a Stream. If it already exists, fail, or return it with use-existing.</param>

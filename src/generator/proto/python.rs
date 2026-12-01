@@ -894,7 +894,9 @@ fn function_field_write(
     RenderedWireWrite { lines }
 }
 
-fn field_has_proto_presence(field: &RecordFieldSpec<PlannedFamily>) -> bool {
+pub(in crate::generator) fn field_has_proto_presence(
+    field: &RecordFieldSpec<PlannedFamily>,
+) -> bool {
     field.data.has_presence.unwrap_or(!field.required)
 }
 

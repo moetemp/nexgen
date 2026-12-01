@@ -2749,24 +2749,6 @@ impl<'a> ApiPlanner<'a> {
         operation: &'operation OperationSpec<PlannedFamily>,
     ) -> Result<RenderedOperation<'operation>> {
         let output_resource_return = operation.data.output_resource_return.clone();
-        let result_bools_without_presence = match operation.output_type() {
-            Some(PlannedType::Record(record)) if output_resource_return.is_some() => self
-                .api_plan
-                .record(&record.full_name)
-                .map(|record| {
-                    record
-                        .fields
-                        .iter()
-                        .filter(|(_, field)| {
-                            matches!(field.field_type.without_option(), PlannedType::Bool)
-                                && !python_proto::field_has_proto_presence(field)
-                        })
-                        .map(|(proto_name, _)| proto_name.clone())
-                        .collect()
-                })
-                .unwrap_or_default(),
-            _ => BTreeSet::new(),
-        };
         let input = operation_input_model(operation);
         let rendered_input = input
             .map(|input| -> Result<_> {
@@ -3002,7 +2984,6 @@ impl<'a> ApiPlanner<'a> {
             api_omitted: &operation.api_omitted,
             poll_items,
             output_resource_return,
-            result_bools_without_presence,
             output_direct_result,
             resource_data: None,
             output_none: operation.output_type().is_none(),
@@ -4378,9 +4359,6 @@ struct RenderedOperation<'a> {
     /// The response attribute whose items the item iterator yields, and the item annotation.
     poll_items: Option<(String, String)>,
     output_resource_return: Option<PlannedOperationResourceReturn>,
-    /// The response fields that are a proto `bool` without presence. The response model reads
-    /// their `false` as `None`.
-    result_bools_without_presence: BTreeSet<String>,
     output_direct_result: bool,
     /// The identity data of a resource returned directly by the operation.
     resource_data: Option<ResourceDataResult>,
@@ -7369,10 +7347,7 @@ fn render_endpoint_service_object_operation_body(
                 output.push_str("            ");
                 output.push_str(&python_field_name(&binding.field_name));
                 output.push('=');
-                output.push_str(&resource_return_binding_expr_python(
-                    binding,
-                    &operation.result_bools_without_presence,
-                ));
+                output.push_str(&resource_return_binding_expr_python(binding));
                 output.push_str(",\n");
             }
             output.push_str("        )\n");
@@ -8593,10 +8568,7 @@ fn render_resource_method_inline_operation_body(
                 output.push_str("            ");
                 output.push_str(&python_field_name(&binding.field_name));
                 output.push('=');
-                output.push_str(&resource_return_binding_expr_python(
-                    binding,
-                    &operation.result_bools_without_presence,
-                ));
+                output.push_str(&resource_return_binding_expr_python(binding));
                 output.push_str(",\n");
             }
             output.push_str("        )\n");
@@ -9046,10 +9018,7 @@ fn render_resource_return_guards(
     }
 }
 
-fn resource_return_binding_expr_python(
-    binding: &PlannedOperationResourceFieldBinding,
-    result_bools_without_presence: &BTreeSet<String>,
-) -> String {
+fn resource_return_binding_expr_python(binding: &PlannedOperationResourceFieldBinding) -> String {
     match &binding.source {
         ResolvedResourceBindingSource::RequestField {
             field_name,
@@ -9070,13 +9039,15 @@ fn resource_return_binding_expr_python(
             }
         }
         ResolvedResourceBindingSource::ResultField {
-            proto_field_name, ..
+            proto_field_name,
+            bool_without_presence,
+            ..
         } => {
             let expr = format!("result.{proto_field_name}");
             if !binding.optional {
                 expr
-            } else if result_bools_without_presence.contains(proto_field_name) {
-                // A proto `bool` without presence always has a value, and `false` is one.
+            } else if *bool_without_presence {
+                // The response model reads `false` as `None`, and the wire always has a value.
                 format!("bool({expr})")
             } else {
                 format!("{expr} or None")
@@ -10724,14 +10695,7 @@ fn render_client_operation_body(
             resource_return,
         );
         if let Some(holder) = &resource_return.holder {
-            render_resource_holder_return(
-                output,
-                target,
-                resource_return,
-                holder,
-                &operation.result_bools_without_presence,
-                Some(client),
-            );
+            render_resource_holder_return(output, target, resource_return, holder, Some(client));
             return;
         }
         start_line(output, target, "    resource = ");
@@ -10745,10 +10709,7 @@ fn render_client_operation_body(
             start_line(output, target, "        ");
             output.push_str(&python_field_name(&binding.field_name));
             output.push('=');
-            output.push_str(&resource_return_binding_expr_python(
-                binding,
-                &operation.result_bools_without_presence,
-            ));
+            output.push_str(&resource_return_binding_expr_python(binding));
             output.push_str(",\n");
         }
         start_line(output, target, "    )\n");
@@ -11083,7 +11044,6 @@ fn render_request_only_operation_function(
                 GenerationTarget::Workflow,
                 resource_return,
                 holder,
-                &operation.result_bools_without_presence,
                 None,
             );
             return;
@@ -11096,10 +11056,7 @@ fn render_request_only_operation_function(
             output.push_str("        ");
             output.push_str(&python_field_name(&binding.field_name));
             output.push('=');
-            output.push_str(&resource_return_binding_expr_python(
-                binding,
-                &operation.result_bools_without_presence,
-            ));
+            output.push_str(&resource_return_binding_expr_python(binding));
             output.push_str(",\n");
         }
         output.push_str("    )\n");
@@ -11113,7 +11070,6 @@ fn render_resource_holder_return(
     target: GenerationTarget,
     resource_return: &PlannedOperationResourceReturn,
     holder: &PlannedResourceHolder,
-    result_bools_without_presence: &BTreeSet<String>,
     client: Option<&str>,
 ) {
     start_line(output, target, "    return ");
@@ -11141,10 +11097,7 @@ fn render_resource_holder_return(
             start_line(output, target, "            ");
             output.push_str(&python_field_name(&binding.field_name));
             output.push('=');
-            output.push_str(&resource_return_binding_expr_python(
-                binding,
-                result_bools_without_presence,
-            ));
+            output.push_str(&resource_return_binding_expr_python(binding));
             output.push_str(",\n");
         }
         start_line(output, target, "        )");

@@ -154,7 +154,7 @@ namespace Nexgen.StartWorkflowService
         {
             var client = Workflow.CreateNexusWorkflowClient<IStartWorkflowService>(StartWorkflowServiceEndpoint);
             var result = await client.ExecuteNexusOperationAsync<SignalResultResponse>(svc => svc.SignalWithStart(request)).ConfigureAwait(true);
-            return new SignalResult(request.Namespace, result.Started);
+            return new SignalResult(request.Namespace, result.Started ?? false);
         }
 
         /// <param name="options">Options for the operation.</param>

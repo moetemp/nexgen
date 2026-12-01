@@ -232,6 +232,7 @@ fn resource_result_fields(
             let ResolvedResourceBindingSource::ResultField {
                 field_name,
                 proto_field_name,
+                ..
             } = &binding.source
             else {
                 return None;

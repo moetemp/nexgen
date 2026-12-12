@@ -58,6 +58,8 @@
 - Test internal compiler decisions and invariants directly through the owning
   parser, pass, planner, or backend helper and its actual data, rather than
   inferring those decisions from emitted source.
+- Do not add tests for a declarative directive, which only adds a line to a
+  table or catalog and no code path. Test the code that uses the directive.
 
 ## Stacked pull requests
 

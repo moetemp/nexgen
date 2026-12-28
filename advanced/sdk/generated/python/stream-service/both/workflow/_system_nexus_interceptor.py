@@ -7,9 +7,7 @@ import abc
 import typing
 
 from .. import models
-
-if typing.TYPE_CHECKING:
-    import collections.abc
+from .._item_iterator import ItemIterator
 
 
 __all__ = [
@@ -52,7 +50,7 @@ class _SystemNexusWorkflowOutboundInterceptorBase(abc.ABC):
         self,
         request: models.ReadRecordsRequest[typing.Any],
         item_type: type[models.StreamRecord[typing.Any]] | None = None,
-    ) -> collections.abc.AsyncIterator[models.StreamRecord[typing.Any]]:
+    ) -> ItemIterator[models.StreamRecord[typing.Any]]:
         """Intercept the ReadRecords operation."""
         return self._next_system_nexus_interceptor().start_read_records(
             request, item_type
@@ -93,7 +91,7 @@ class _SystemNexusWorkflowOutboundInterceptorTerminal(abc.ABC):
         self,
         request: models.ReadRecordsRequest[typing.Any],
         item_type: type[models.StreamRecord[typing.Any]] | None = None,
-    ) -> collections.abc.AsyncIterator[models.StreamRecord[typing.Any]]: ...
+    ) -> ItemIterator[models.StreamRecord[typing.Any]]: ...
 
     @abc.abstractmethod
     async def start_describe_stream(

@@ -954,12 +954,13 @@ the support function too. Only Python generates it.
 - `returns` is the WIT type that a method returns, and it must be the operation
   output. Without it, the method returns `None`. A function returns its
   operation output, so it takes no `returns`.
-- `python-returns-items="<field>"` makes a method and its hook return a
-  `collections.abc.AsyncIterator` of the items of `<field>`, a list of records
-  in the operation output. It needs `sync="true"`, because the method returns
-  the iterator and awaits nothing. It can't be combined with `returns`. If the
-  item is generic, the support function and the hook also take the item type as
-  `item_type`.
+- `python-returns-items="<field>"` makes a method and its hook return an
+  `ItemIterator` of the items of `<field>`, a list of records in the operation
+  output. That is a generated protocol for an async iterator that also has
+  `aclose`, which ends the iteration. The argument needs `sync="true"`, because
+  the method returns the iterator and awaits nothing. It can't be combined with
+  `returns`. If the item is generic, the support function and the hook also take
+  the item type as `item_type`.
 
 ```wit
 resource %stream {

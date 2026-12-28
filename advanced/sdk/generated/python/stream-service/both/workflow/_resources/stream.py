@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import collections.abc
 import typing
 
 from ...models import (
@@ -17,6 +16,7 @@ from ...models import (
     StreamRef,
 )
 import temporalio.nexus.system._support as _support
+from ..._item_iterator import ItemIterator
 
 
 BodyT = typing.TypeVar("BodyT")
@@ -72,7 +72,7 @@ class Stream(typing.Generic[BodyT]):
         after_offset: bytes | None = None,
         max_records: int | None = None,
         max_bytes: int | None = None,
-    ) -> collections.abc.AsyncIterator[StreamRecord[BodyT]]:
+    ) -> ItemIterator[StreamRecord[BodyT]]:
         """Read the Records after an offset, in order. An iterator waits for new Records."""
         request = ReadRecordsRequest(
             stream_ref=self.stream_ref,

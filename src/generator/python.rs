@@ -925,6 +925,19 @@ impl<'a> ApiPlanner<'a> {
                 GeneratedFileOrigin::fixed("generated Python poll iterator"),
             )?;
         }
+        if targets
+            .iter()
+            .any(|&target| returns_item_iterators(services, target))
+        {
+            let mut source = String::new();
+            render_generated_file_header(&mut source);
+            source.push_str(PYTHON_ITEM_ITERATOR);
+            files.insert(
+                "_item_iterator.py",
+                source,
+                GeneratedFileOrigin::fixed("generated Python item iterator"),
+            )?;
+        }
         if !definition_services.is_empty() {
             files.insert(
                 "services.py",
@@ -1938,6 +1951,9 @@ impl<'a> ApiPlanner<'a> {
         } else {
             ".."
         };
+        if body.contains("-> ItemIterator[") {
+            render_item_iterator_import(&mut output, shared);
+        }
         render_poll_iterator_import(&mut output, &body, &format!("{shared}_poll"));
         render_resource_context_manager_import(
             &mut output,
@@ -2149,7 +2165,7 @@ impl<'a> ApiPlanner<'a> {
         let result_annotation = match (bound_operation, implementation) {
             (_, Some(implementation)) => match &implementation.returns_items {
                 Some(item) => format!(
-                    "collections.abc.AsyncIterator[{}]",
+                    "ItemIterator[{}]",
                     python_type_annotation_with_arguments(&item.model_name, &item.type_parameters)
                 ),
                 None => self.python_resource_result_annotation(implementation.returns.as_ref()),
@@ -5681,6 +5697,13 @@ fn requires_support_import(body: &str, sourced_support_import: bool) -> bool {
     sourced_support_import || body.contains("_support.")
 }
 
+/// Imports the shared `ItemIterator`, from the package of the models at `package`.
+fn render_item_iterator_import(output: &mut String, package: &str) {
+    output.push_str("from ");
+    output.push_str(package);
+    output.push_str("_item_iterator import ItemIterator\n");
+}
+
 /// Imports the shared `PollIterator`, when the body has an item iterator.
 fn render_poll_iterator_import(output: &mut String, body: &str, module: &str) {
     if body.contains("PollIterator(") {
@@ -6943,7 +6966,7 @@ fn render_system_nexus_impl_hook_signature(
     output.push_str("    ) -> ");
     // Resolution leaves only the operation output in `returns`.
     if let Some(item) = hook.returns_items {
-        output.push_str("collections.abc.AsyncIterator[");
+        output.push_str("ItemIterator[");
         output.push_str(&system_nexus_item_type_expr(item));
         output.push(']');
     } else if hook.returns_output {
@@ -7008,15 +7031,14 @@ fn render_system_nexus_impl_hooks(
     });
 }
 
-/// Whether a hook of `target` returns an iterator, so that its module imports the type.
-fn returns_iterators(
-    operations: &[(&RenderedService<'_>, &RenderedOperation<'_>)],
-    target: GenerationTarget,
-) -> bool {
-    operations.iter().any(|(service, operation)| {
-        operation_implementation(service, operation, target)
-            .is_some_and(|hook| hook.returns_items.is_some())
-    })
+/// Whether a method of `target`, and so its hook, returns an `ItemIterator`.
+fn returns_item_iterators(services: &[RenderedService<'_>], target: GenerationTarget) -> bool {
+    services
+        .iter()
+        .flat_map(|service| &service.resources)
+        .flat_map(|resource| &resource.methods)
+        .filter_map(|method| method.implementations.get(&target))
+        .any(|implementation| implementation.returns_items.is_some())
 }
 
 /// Client hooks preserve the SDK's input envelope and handle contract. The
@@ -7036,24 +7058,23 @@ fn render_system_nexus_client_interceptor(services: &[RenderedService<'_>]) -> S
     let rpc_options = operations.iter().any(|(service, operation)| {
         operation_implementation(service, operation, client).is_some_and(|hook| hook.rpc_options)
     });
-    let iterators = returns_iterators(&operations, client);
     let dispatched = operations
         .iter()
         .any(|(service, operation)| operation_implementation(service, operation, client).is_none());
     let mut output = String::new();
     render_generated_file_header(&mut output);
     output.push_str("\n\nimport abc\nimport typing\n\nfrom .. import models\n");
-    if rpc_options || iterators || dispatched {
+    if returns_item_iterators(services, client) {
+        render_item_iterator_import(&mut output, "..");
+    }
+    if rpc_options || dispatched {
         output.push_str("\nif typing.TYPE_CHECKING:\n");
     }
-    if rpc_options || iterators {
-        output.push_str("    import collections.abc\n");
-    }
     if rpc_options {
-        output.push_str("    import datetime\n");
+        output.push_str("    import collections.abc\n    import datetime\n");
     }
     if dispatched {
-        if rpc_options || iterators {
+        if rpc_options {
             output.push('\n');
         }
         output.push_str(
@@ -7172,30 +7193,22 @@ fn render_system_nexus_interceptor(services: &[RenderedService<'_>]) -> String {
         .collect::<Vec<_>>();
     let mut output = String::new();
     render_generated_file_header(&mut output);
+    let shared = if python_api_directory(GenerationTarget::Workflow).is_some() {
+        ".."
+    } else {
+        "."
+    };
     output.push_str("\n\nimport abc\nimport typing\n\nfrom ");
-    output.push_str(
-        if python_api_directory(GenerationTarget::Workflow).is_some() {
-            ".."
-        } else {
-            "."
-        },
-    );
+    output.push_str(shared);
     output.push_str(" import models\n");
+    if returns_item_iterators(services, GenerationTarget::Workflow) {
+        render_item_iterator_import(&mut output, shared);
+    }
     let dispatched = operations.iter().any(|(service, operation)| {
         operation_implementation(service, operation, GenerationTarget::Workflow).is_none()
     });
-    let iterators = returns_iterators(&operations, GenerationTarget::Workflow);
-    if iterators || dispatched {
-        output.push_str("\nif typing.TYPE_CHECKING:\n");
-    }
-    if iterators {
-        output.push_str("    import collections.abc\n");
-    }
     if dispatched {
-        if iterators {
-            output.push('\n');
-        }
-        output.push_str("    import temporalio.workflow\n");
+        output.push_str("\nif typing.TYPE_CHECKING:\n    import temporalio.workflow\n");
         output
             .push_str("    from temporalio.worker._interceptor import StartNexusOperationInput\n");
     }
@@ -8042,6 +8055,24 @@ fn render_poll_iterator_module(
     source.push_str(PYTHON_POLL_ITERATOR);
     Ok(Some(source))
 }
+
+/// The iterator that an SDK support function returns. `AsyncIterator` has no `aclose`.
+const PYTHON_ITEM_ITERATOR: &str = r#"
+import collections.abc
+import typing
+
+_ItemT_co = typing.TypeVar("_ItemT_co", covariant=True)
+
+
+class ItemIterator(
+    collections.abc.AsyncIterator[_ItemT_co], typing.Protocol[_ItemT_co]
+):
+    """An async iterator of items that a caller can close."""
+
+    def aclose(self) -> collections.abc.Awaitable[None]:
+        """End the iteration."""
+        ...
+"#;
 
 /// The item iterator of a poll, which every target of the package imports from one module.
 const PYTHON_POLL_ITERATOR: &str = r#"

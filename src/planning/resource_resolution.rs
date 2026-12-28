@@ -128,7 +128,7 @@ pub(crate) struct ResolvedResourceMethodSpec {
     pub(crate) result: Option<ResourceResultSpec<SelectedFamily>>,
     pub(crate) varargs: Option<String>,
     pub(crate) api_omitted: BTreeSet<GenerationTarget>,
-    pub(crate) sourced_params: BTreeMap<GenerationTarget, BTreeSet<String>>,
+    pub(crate) omitted_params: BTreeMap<GenerationTarget, BTreeSet<String>>,
     pub(crate) binding: ResolvedResourceMethodBinding,
     /// The `@nexus.impl` directives that give a function in the selected language.
     pub(crate) implementations: Vec<MethodImplementationSpec<SelectedFamily>>,
@@ -506,12 +506,13 @@ fn resolve_resource_method(
             result: method.result.clone(),
             varargs: method.varargs.clone(),
             api_omitted: method.api_omitted.clone(),
-            sourced_params: sourced_params(spec, service, resource, method, &request_plan)?,
+            omitted_params: omitted_params(spec, service, resource, method, &request_plan)?,
             binding: ResolvedResourceMethodBinding::Operation {
                 operation_name: operation.name.clone(),
                 request_plan,
             },
             implementations: resolve_method_implementations(
+                spec,
                 service,
                 resource,
                 method,
@@ -578,11 +579,12 @@ fn resolve_resource_method(
         }
         ResolvedResourceMethodBinding::Stub => None,
     };
-    let implementations = resolve_method_implementations(service, resource, method, operation)?;
-    let (params, sourced_params) = match &binding {
+    let implementations =
+        resolve_method_implementations(spec, service, resource, method, operation)?;
+    let (params, omitted_params) = match &binding {
         ResolvedResourceMethodBinding::Operation { request_plan, .. } => (
             bytes_bound_params(spec, &method.params, request_plan),
-            sourced_params(spec, service, resource, method, request_plan)?,
+            omitted_params(spec, service, resource, method, request_plan)?,
         ),
         ResolvedResourceMethodBinding::Stub => (method.params.clone(), BTreeMap::new()),
     };
@@ -593,7 +595,7 @@ fn resolve_resource_method(
         result: method.result.clone(),
         varargs: method.varargs.clone(),
         api_omitted: method.api_omitted.clone(),
-        sourced_params,
+        omitted_params,
         binding,
         implementations,
     })
@@ -601,6 +603,7 @@ fn resolve_resource_method(
 
 /// Returns the implementations that give a function in the selected language.
 fn resolve_method_implementations(
+    spec: &ApiSpec<SelectedFamily>,
     service: &ServiceSpec<SelectedFamily>,
     resource: &ResourceSpec<SelectedFamily>,
     method: &ResourceMethodSpec<SelectedFamily>,
@@ -669,6 +672,18 @@ fn resolve_method_implementations(
             )));
         }
     }
+    for implementation in &implementations {
+        let Some(field) = implementation.returns_items.value() else {
+            continue;
+        };
+        if output_item_record(spec, operation, field).is_none() {
+            return Err(refuse(format!(
+                "has `@nexus.impl` with `python-returns-items=\"{field}\"`, which must be a field \
+                 of the output of its operation `{}` that is a list of records",
+                operation.name
+            )));
+        }
+    }
     let workflow = implementations
         .iter()
         .any(|implementation| implementation.targets.contains(&GenerationTarget::Workflow));
@@ -682,29 +697,55 @@ fn resolve_method_implementations(
     Ok(implementations)
 }
 
-/// Returns the parameters that fill a top-level request field with a `@nexus.source`, for each
-/// target of the source. A caller of that target never passes the field, so the method of the
-/// target has no such parameter, and the source fills the field.
-fn sourced_params(
+/// The record in a list field of the operation output. None if the output has no such list.
+pub(super) fn output_item_record<'a, F>(
+    spec: &'a ApiSpec<F>,
+    operation: &OperationSpec<F>,
+    field_name: &str,
+) -> Option<&'a RecordSpec<F>>
+where
+    F: TypeFamily<Origin = Option<FieldPolicy>, Record = Symbol, Proto = Symbol>,
+{
+    // Before planning, a proto-backed record appears as its proto type.
+    let record = |type_spec: &TypeSpec<F>| match type_spec {
+        TypeSpec::Record(name) => spec.record(name.as_ref()),
+        TypeSpec::External(ExternalTypeSpec::Proto(name)) => spec.record_for_proto(name.as_ref()),
+        _ => None,
+    };
+    let field = record(operation.output_type()?)?
+        .fields
+        .values()
+        .find(|field| field.name == field_name)
+        .filter(|field| !field.origin.as_ref().is_some_and(FieldPolicy::is_omitted))?;
+    match field.field_type.without_option() {
+        TypeSpec::List(item) => record(item),
+        _ => None,
+    }
+}
+
+/// Returns the parameters that a target's method leaves out, for each target. Each one fills a
+/// top-level request field that has a `@nexus.source` or a `@nexus.api-omit` in that target. A
+/// caller of the target never passes the field, so the source fills it or it stays unset.
+fn omitted_params(
     spec: &ApiSpec<SelectedFamily>,
     service: &ServiceSpec<SelectedFamily>,
     resource: &ResourceSpec<SelectedFamily>,
     method: &ResourceMethodSpec<SelectedFamily>,
     request_plan: &RequestPlan,
 ) -> Result<BTreeMap<GenerationTarget, BTreeSet<String>>> {
-    let mut sourced = BTreeMap::<_, BTreeSet<String>>::new();
+    let mut omitted = BTreeMap::<_, BTreeSet<String>>::new();
     let RequestPlan::Construct {
         message_name,
         fields,
     } = request_plan
     else {
-        return Ok(sourced);
+        return Ok(omitted);
     };
     let Some(record) = spec
         .record(message_name)
         .or_else(|| spec.record_for_proto(message_name))
     else {
-        return Ok(sourced);
+        return Ok(omitted);
     };
     let targets = [GenerationTarget::Workflow, GenerationTarget::Client];
     for field in fields {
@@ -719,14 +760,14 @@ fn sourced_params(
             continue;
         };
         for target in targets {
-            if record_field.source_for(target).is_some() {
-                sourced.entry(target).or_default().insert(param.clone());
+            if record_field.source_for(target).is_some() || record_field.api_omitted_for(target) {
+                omitted.entry(target).or_default().insert(param.clone());
             }
         }
         // A parameter that each target of the method leaves out would be in no generated method.
         let kept = targets.iter().any(|target| {
             !method.api_omitted.contains(target)
-                && !sourced
+                && !omitted
                     .get(target)
                     .is_some_and(|params| params.contains(param))
         });
@@ -736,13 +777,14 @@ fn sourced_params(
                 resource: resource.name.to_upper_camel_case(),
                 method: method.name.to_string(),
                 reason: format!(
-                    "parameter `{param}` fills a request field that has a `@nexus.source` in each \
-                     target of the method, so no target keeps the parameter; remove it"
+                    "parameter `{param}` fills a request field that has a `@nexus.source` or a \
+                     `@nexus.api-omit` in each target of the method, so no target keeps the \
+                     parameter; remove it"
                 ),
             });
         }
     }
-    Ok(sourced)
+    Ok(omitted)
 }
 
 /// A proto-backed record reads a `list<u8>` field as the proto `bytes`. A method parameter that
@@ -1943,7 +1985,7 @@ interface api {
     }
 
     #[test]
-    fn a_parameter_is_sourced_in_the_targets_where_its_request_field_has_a_source() {
+    fn a_target_omits_the_parameters_whose_request_field_it_sources_or_api_omits() {
         let wit = r#"
 package temporal:jobs@1.0.0;
 
@@ -1956,7 +1998,7 @@ interface job-service {
   resource job {
     constructor(job-id: string);
 
-    restart: func(owner: option<string>, reason: string);
+    restart: func(owner: option<string>, reason: string, wait: option<s32>);
   }
 
   record restart-request {
@@ -1965,6 +2007,8 @@ interface job-service {
     /// @nexus.default targets="client" python="_support.client_owner()"
     owner: string,
     reason: string,
+    /// @nexus.api-omit targets="workflow"
+    wait: option<s32>,
   }
 
   restart: func(request: restart-request);
@@ -1982,12 +2026,12 @@ interface job-service {
 
         // The method keeps each declared parameter, so one binding serves both targets.
         let params = method.params.iter().map(|param| param.name.as_str());
-        assert_eq!(params.collect::<Vec<_>>(), ["owner", "reason"]);
+        assert_eq!(params.collect::<Vec<_>>(), ["owner", "reason", "wait"]);
         assert_eq!(
-            method.sourced_params,
+            method.omitted_params,
             BTreeMap::from([(
                 GenerationTarget::Workflow,
-                BTreeSet::from(["owner".to_string()])
+                BTreeSet::from(["owner".to_string(), "wait".to_string()])
             )])
         );
     }

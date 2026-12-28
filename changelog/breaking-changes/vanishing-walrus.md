@@ -1,0 +1,1 @@
+A resource method no longer takes a parameter in a target where its request field has a `@nexus.api-omit`. nexgen refuses the parameter when no target of the method keeps it, for example with a bare `@nexus.api-omit`. Remove the parameter, or give the omission a `targets`.

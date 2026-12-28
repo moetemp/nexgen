@@ -105,9 +105,7 @@ class Stream(typing.Generic[BodyT]):
         rpc_metadata: collections.abc.Mapping[str, str | bytes] | None = None,
         rpc_timeout: datetime.timedelta | None = None,
     ) -> ReadRecordsResponse[BodyT]:
-        """Read one page of Records. The poll iterator keeps reading after a page with no
-        Record.
-        """
+        """Read the Records after an offset, in order. An iterator waits for new Records."""
         request = ReadRecordsRequest(
             stream_ref=self.stream_ref,
             after_offset=after_offset,
@@ -135,8 +133,7 @@ class Stream(typing.Generic[BodyT]):
     ) -> collections.abc.AsyncGenerator[ReadRecordsResponse[BodyT], None]:
         """Yield each response of ``read_page`` until the poll helper stops.
 
-        Read one page of Records. The poll iterator keeps reading after a page with no
-        Record.
+        Read the Records after an offset, in order. An iterator waits for new Records.
 
         Args:
             after_offset: Read after this offset. Empty means from the beginning.
@@ -183,8 +180,7 @@ class Stream(typing.Generic[BodyT]):
         ``next_request`` resumes after the last item that the iterator yielded. It is
         ``None`` when the page helper returns ``None``.
 
-        Read one page of Records. The poll iterator keeps reading after a page with no
-        Record.
+        Read the Records after an offset, in order. An iterator waits for new Records.
 
         Args:
             after_offset: Read after this offset. Empty means from the beginning.

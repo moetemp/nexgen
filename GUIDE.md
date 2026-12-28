@@ -954,6 +954,12 @@ the support function too. Only Python generates it.
 - `returns` is the WIT type that a method returns, and it must be the operation
   output. Without it, the method returns `None`. A function returns its
   operation output, so it takes no `returns`.
+- `python-returns-items="<field>"` makes a method and its hook return a
+  `collections.abc.AsyncIterator` of the items of `<field>`, a list of records
+  in the operation output. It needs `sync="true"`, because the method returns
+  the iterator and awaits nothing. It can't be combined with `returns`. If the
+  item is generic, the support function and the hook also take the item type as
+  `item_type`.
 
 ```wit
 resource %stream {
@@ -964,11 +970,11 @@ resource %stream {
 }
 ```
 
-nexgen refuses it on a method that has a WIT result, binds no operation, or
-shares its operation, on a Workflow operation with no `@nexus.api-omit`, and
-with a `returns` that isn't the operation output. A function with it must return
-a resource or have `@nexus.output-transform`, and can't have `@nexus.poll` or an
-operation that a method binds.
+nexgen refuses `@nexus.impl` on a method that has a WIT result, binds no
+operation, or shares its operation, on a Workflow operation with no
+`@nexus.api-omit`, and with a `returns` that isn't the operation output. A
+function with it must return a resource or have `@nexus.output-transform`, and
+can't have `@nexus.poll` or an operation that a method binds.
 
 ### Edge Cases and Error Conditions
 
@@ -1251,9 +1257,10 @@ Here the Workflow `append` takes only `records`, and its request gets
 `producer`, with the default of the field.
 
 This rule is for a parameter that fills a field of the request itself, not a
-field of a record inside it, and every language follows it too. nexgen refuses a
-parameter whose field has a source in each target of its method, since no target
-would keep the parameter.
+field of a record inside it, and every language follows it too. It also applies
+to a field with `@nexus.api-omit`. nexgen refuses a parameter whose field has a
+source or an API omission in each target of its method, since no target would
+keep the parameter.
 
 ### Omitted Fields
 
@@ -1287,6 +1294,10 @@ only. The other targets take it as an argument or from their `@nexus.source`.
 /// @nexus.api-omit targets="workflow"
 last: option<s32>,
 ```
+
+A resource method follows the same rule. In a target that omits the field, the
+method has no parameter for it, and the call leaves the field unset. A resource
+field of the same name still fills it.
 
 The field must be an `option<T>` or a `list<T>`, since a call leaves it unset.
 An omitted list is sent empty. `@nexus.api-omit` cannot be combined with
@@ -2550,9 +2561,10 @@ Cannot be combined with `@nexus.source`, `@nexus.type`, `@nexus.function`,
 **Syntax:** `@nexus.api-omit [targets="workflow,client"]`
 
 On a record field, keeps the field on generated models and in proto conversion,
-but excludes it from generated convenience operation APIs. `targets` limits the
-omission to those targets. Unlike `@nexus.omit`, this preserves the field in the
-generated model. See [API-omitted fields](#api-omitted-fields) for an example.
+but excludes it from generated convenience operation APIs. A resource method has
+no parameter for it either. `targets` limits both to those targets. Unlike
+`@nexus.omit`, this preserves the field in the generated model. See
+[API-omitted fields](#api-omitted-fields) for an example.
 
 On a freestanding function (an operation), the bare `@nexus.api-omit` suppresses
 the operation's public top-level function and its export. Only the workflow
@@ -2881,7 +2893,8 @@ The method takes the items of that list parameter as positional arguments. See
 
 **Placement:** Resource method or freestanding function **Syntax:**
 `@nexus.impl targets="<target>" python="<function>"`, with optional
-`sync="true"`, `rpc-options="false"` and `returns="<type>"`
+`sync="true"`, `rpc-options="false"`, `returns="<type>"` and
+`python-returns-items="<field>"`
 
 The method or function calls an SDK support function in place of its operation.
 See
@@ -3068,7 +3081,7 @@ resource method that binds the operation. Each page is the call of the Workflow
 method, so the loop uses no clock, sleep or thread. Without `targets`, every
 target that has the method gets them, and `targets="client"` keeps them out of
 Workflow code. With `targets="client"`, the Workflow `<method>` stays the one
-call.
+call, or returns the iterator of its `python-returns-items`.
 
 The [catalog fixture](advanced/samples/inputs/page-poll.wit) puts the next
 request in each page. Its helper returns `None` when that request is absent.

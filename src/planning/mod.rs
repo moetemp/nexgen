@@ -194,9 +194,9 @@ pub(crate) struct PlannedResourceMethod {
     pub(crate) varargs: Option<String>,
     /// Targets whose resource class leaves this method out, from `@nexus.api-omit`.
     pub(crate) api_omitted: BTreeSet<GenerationTarget>,
-    /// The parameters that fill a request field with a `@nexus.source`, for each target of the
-    /// source.
-    pub(crate) sourced_params: BTreeMap<GenerationTarget, BTreeSet<String>>,
+    /// The parameters that fill a request field with a `@nexus.source` or a `@nexus.api-omit`,
+    /// for each target of that annotation.
+    pub(crate) omitted_params: BTreeMap<GenerationTarget, BTreeSet<String>>,
     pub(crate) binding: PlannedResourceMethodBindingSpec,
     /// Set by `@nexus.impl` for each target that it gives a support function.
     pub(crate) implementations: BTreeMap<GenerationTarget, PlannedMethodImplementation>,
@@ -210,6 +210,16 @@ pub(crate) struct PlannedMethodImplementation {
     pub(crate) rpc_options: bool,
     /// Resolution leaves only the operation output here. None returns nothing.
     pub(crate) returns: Option<PlannedResourceMethodResult>,
+    /// The method returns an iterator of these items, and `returns` is None.
+    pub(crate) returns_items: Option<PlannedImplementationItem>,
+}
+
+/// The record that an iterator of a `@nexus.impl` method yields.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PlannedImplementationItem {
+    pub(crate) model_name: String,
+    /// The names of the model's type parameters.
+    pub(crate) type_parameters: Vec<String>,
 }
 
 impl PlannedResource {
@@ -240,23 +250,23 @@ impl PlannedResourceMethod {
     }
 
     /// Returns the method as `target` has it. A caller of the target never passes a field that
-    /// has a source there, so the method is the one that the WIT would declare with no parameter
-    /// for that field. A resource field of the same name then fills the request field, and
-    /// without one the plan leaves the field to its source.
+    /// has a source or an API omission there, so the method is the one that the WIT would declare
+    /// with no parameter for that field. A resource field of the same name then fills the request
+    /// field, and without one the plan leaves the field to its source or unset.
     fn for_target(
         &self,
         target: GenerationTarget,
         resource_fields: &[PlannedResourceField],
     ) -> Cow<'_, Self> {
-        let Some(sourced) = self
-            .sourced_params
+        let Some(omitted) = self
+            .omitted_params
             .get(&target)
             .filter(|params| !params.is_empty())
         else {
             return Cow::Borrowed(self);
         };
         let mut method = self.clone();
-        method.params.retain(|param| !sourced.contains(&param.name));
+        method.params.retain(|param| !omitted.contains(&param.name));
         if let PlannedResourceMethodBindingSpec::Operation {
             request_plan: RequestPlan::Construct { fields, .. },
             ..
@@ -267,7 +277,7 @@ impl PlannedResourceMethod {
                 else {
                     return true;
                 };
-                if !sourced.contains(param) {
+                if !omitted.contains(param) {
                     return true;
                 }
                 let has_resource_field = resource_fields
@@ -475,7 +485,7 @@ mod tests {
             result: None,
             varargs: None,
             api_omitted: api_omitted.iter().copied().collect(),
-            sourced_params: BTreeMap::new(),
+            omitted_params: BTreeMap::new(),
             binding: PlannedResourceMethodBindingSpec::Stub,
             implementations: BTreeMap::new(),
         }
@@ -538,7 +548,7 @@ mod tests {
         };
         let append = PlannedResourceMethod {
             params: vec![param("records"), param("producer"), param("store")],
-            sourced_params: BTreeMap::from([(
+            omitted_params: BTreeMap::from([(
                 GenerationTarget::Workflow,
                 BTreeSet::from(["producer".to_string(), "store".to_string()]),
             )]),

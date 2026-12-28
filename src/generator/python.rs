@@ -13,11 +13,12 @@ use crate::generator::{
 use crate::language::Language;
 use crate::nexgen_config::GenerationTarget;
 use crate::planning::{
-    PlannedFamily, PlannedMethodImplementation, PlannedOperationResourceFieldBinding,
-    PlannedOperationResourceReturn, PlannedProtoType, PlannedProtoTypeInfo, PlannedRecordType,
-    PlannedResource, PlannedResourceField, PlannedResourceHolder, PlannedResourceMethod,
-    PlannedResourceMethodBindingSpec, PlannedResourceMethodResult, PlannedResourceMethodResultKind,
-    PlannedSpec, PlannedType, flattened_list_field, message_model_name, operation_input_model,
+    PlannedFamily, PlannedImplementationItem, PlannedMethodImplementation,
+    PlannedOperationResourceFieldBinding, PlannedOperationResourceReturn, PlannedProtoType,
+    PlannedProtoTypeInfo, PlannedRecordType, PlannedResource, PlannedResourceField,
+    PlannedResourceHolder, PlannedResourceMethod, PlannedResourceMethodBindingSpec,
+    PlannedResourceMethodResult, PlannedResourceMethodResultKind, PlannedSpec, PlannedType,
+    flattened_list_field, message_model_name, operation_input_model,
     operation_output_direct_result,
 };
 use crate::planning::{
@@ -2146,9 +2147,13 @@ impl<'a> ApiPlanner<'a> {
         let implementation = method.implementations.get(&target);
         // A method returns what its operation returns, so an output transform changes its type.
         let result_annotation = match (bound_operation, implementation) {
-            (_, Some(implementation)) => {
-                self.python_resource_result_annotation(implementation.returns.as_ref())
-            }
+            (_, Some(implementation)) => match &implementation.returns_items {
+                Some(item) => format!(
+                    "collections.abc.AsyncIterator[{}]",
+                    python_type_annotation_with_arguments(&item.model_name, &item.type_parameters)
+                ),
+                None => self.python_resource_result_annotation(implementation.returns.as_ref()),
+            },
             (Some(operation), None) if operation.output_transform_expr.is_some() => {
                 operation_result_annotation(operation)
             }
@@ -4425,15 +4430,27 @@ struct RenderedOperation<'a> {
 impl RenderedOperation<'_> {
     /// The data converter decodes a generic output with the runtime types in `output_type`.
     fn output_type_expr_for(&self, receiver: &str) -> String {
-        if !self
-            .output_record_type_parameters
+        self.runtime_type_expr(
+            &self.output_type_expr,
+            &self.output_record_type_parameters,
+            receiver,
+        )
+    }
+
+    /// The model `type_expr` with the runtime types of its `type_parameters`.
+    fn runtime_type_expr(
+        &self,
+        type_expr: &str,
+        type_parameters: &[String],
+        receiver: &str,
+    ) -> String {
+        if !type_parameters
             .iter()
             .any(|name| self.runtime_type_arguments.contains(name))
         {
-            return self.output_type_expr.clone();
+            return type_expr.to_string();
         }
-        let arguments = self
-            .output_record_type_parameters
+        let arguments = type_parameters
             .iter()
             .map(|name| {
                 if self.runtime_type_arguments.contains(name) {
@@ -4443,7 +4460,7 @@ impl RenderedOperation<'_> {
                 }
             })
             .collect::<Vec<_>>();
-        python_type_annotation_with_arguments(&self.output_type_expr, &arguments)
+        python_type_annotation_with_arguments(type_expr, &arguments)
     }
 
     fn runtime_result_type(&self, receiver: &str) -> Option<String> {
@@ -6838,24 +6855,35 @@ fn render_empty_package_init() -> String {
 }
 
 /// The hook of an operation that the SDK implements.
-struct ImplHook {
+struct ImplHook<'a> {
     sync: bool,
     rpc_options: bool,
     returns_output: bool,
+    /// The hook returns an iterator of these items.
+    returns_items: Option<&'a PlannedImplementationItem>,
+}
+
+/// The item model as an interceptor sees it, with `typing.Any` for each type argument.
+fn system_nexus_item_type_expr(item: &PlannedImplementationItem) -> String {
+    python_type_annotation_with_arguments(
+        &format!("models.{}", item.model_name),
+        &vec!["typing.Any".to_string(); item.type_parameters.len()],
+    )
 }
 
 /// The `@nexus.impl` of the operation's function, or of the one method that binds it, in
 /// `target`.
-fn operation_implementation(
-    service: &RenderedService<'_>,
+fn operation_implementation<'a>(
+    service: &'a RenderedService<'_>,
     operation: &RenderedOperation<'_>,
     target: GenerationTarget,
-) -> Option<ImplHook> {
+) -> Option<ImplHook<'a>> {
     if let Some(implementation) = operation.function_implementation(target) {
         return Some(ImplHook {
             sync: implementation.sync,
             rpc_options: implementation.rpc_options,
             returns_output: !operation.output_none,
+            returns_items: None,
         });
     }
     service
@@ -6873,18 +6901,19 @@ fn operation_implementation(
                         sync: implementation.sync,
                         rpc_options: implementation.rpc_options,
                         returns_output: implementation.returns.is_some(),
+                        returns_items: implementation.returns_items.as_ref(),
                     })
             }
             _ => None,
         })
 }
 
-/// An impl hook takes the request and returns what the impl returns, with no Nexus handle. A
-/// generic output also takes its runtime type, as the other hooks do.
+/// An impl hook takes the request and returns what the impl returns, with no Nexus handle. For a
+/// generic output or a generic item, it also takes the runtime type, as the other hooks do.
 fn render_system_nexus_impl_hook_signature(
     output: &mut String,
     operation: &RenderedOperation<'_>,
-    hook: &ImplHook,
+    hook: &ImplHook<'_>,
     target: GenerationTarget,
 ) {
     output.push_str(if hook.sync {
@@ -6896,10 +6925,10 @@ fn render_system_nexus_impl_hook_signature(
     output.push_str("(\n        self,\n        request: ");
     output.push_str(&system_nexus_input_type_expr(operation));
     output.push_str(",\n");
-    if impl_hook_takes_output_type(operation, hook) {
-        output.push_str("        output_type: type[");
-        output.push_str(&system_nexus_type_expr(&operation.descriptor_output_ref));
-        output.push_str("] | None = None,\n");
+    if let Some((name, type_expr)) = impl_hook_runtime_type(operation, hook) {
+        output.push_str(&format!(
+            "        {name}: type[{type_expr}] | None = None,\n"
+        ));
     }
     if target == GenerationTarget::Client && hook.rpc_options {
         output.push_str("        *,\n");
@@ -6913,7 +6942,11 @@ fn render_system_nexus_impl_hook_signature(
     }
     output.push_str("    ) -> ");
     // Resolution leaves only the operation output in `returns`.
-    if hook.returns_output {
+    if let Some(item) = hook.returns_items {
+        output.push_str("collections.abc.AsyncIterator[");
+        output.push_str(&system_nexus_item_type_expr(item));
+        output.push(']');
+    } else if hook.returns_output {
         output.push_str(&system_nexus_type_expr(&operation.descriptor_output_ref));
     } else {
         output.push_str("None");
@@ -6921,15 +6954,28 @@ fn render_system_nexus_impl_hook_signature(
     output.push_str(":\n");
 }
 
-fn impl_hook_takes_output_type(operation: &RenderedOperation<'_>, hook: &ImplHook) -> bool {
-    hook.returns_output && system_nexus_generic_output(operation)
+/// The parameter that takes the runtime type, and the type that it is for.
+fn impl_hook_runtime_type(
+    operation: &RenderedOperation<'_>,
+    hook: &ImplHook<'_>,
+) -> Option<(&'static str, String)> {
+    match hook.returns_items {
+        Some(item) => (!item.type_parameters.is_empty())
+            .then(|| ("item_type", system_nexus_item_type_expr(item))),
+        None => (hook.returns_output && system_nexus_generic_output(operation)).then(|| {
+            (
+                "output_type",
+                system_nexus_type_expr(&operation.descriptor_output_ref),
+            )
+        }),
+    }
 }
 
 /// The terminal hook is abstract, because the SDK implements the operation.
 fn render_system_nexus_impl_hooks(
     output: &mut String,
     operation: &RenderedOperation<'_>,
-    hook: &ImplHook,
+    hook: &ImplHook<'_>,
     target: GenerationTarget,
     terminal: bool,
 ) {
@@ -6951,14 +6997,26 @@ fn render_system_nexus_impl_hooks(
     });
     output.push_str(&operation.attr_name);
     output.push_str("(request");
-    if impl_hook_takes_output_type(operation, hook) {
-        output.push_str(", output_type");
+    if let Some((name, _)) = impl_hook_runtime_type(operation, hook) {
+        output.push_str(", ");
+        output.push_str(name);
     }
     output.push_str(if target == GenerationTarget::Client && hook.rpc_options {
         ", rpc_metadata=rpc_metadata, rpc_timeout=rpc_timeout)\n"
     } else {
         ")\n"
     });
+}
+
+/// Whether a hook of `target` returns an iterator, so that its module imports the type.
+fn returns_iterators(
+    operations: &[(&RenderedService<'_>, &RenderedOperation<'_>)],
+    target: GenerationTarget,
+) -> bool {
+    operations.iter().any(|(service, operation)| {
+        operation_implementation(service, operation, target)
+            .is_some_and(|hook| hook.returns_items.is_some())
+    })
 }
 
 /// Client hooks preserve the SDK's input envelope and handle contract. The
@@ -6978,20 +7036,24 @@ fn render_system_nexus_client_interceptor(services: &[RenderedService<'_>]) -> S
     let rpc_options = operations.iter().any(|(service, operation)| {
         operation_implementation(service, operation, client).is_some_and(|hook| hook.rpc_options)
     });
+    let iterators = returns_iterators(&operations, client);
     let dispatched = operations
         .iter()
         .any(|(service, operation)| operation_implementation(service, operation, client).is_none());
     let mut output = String::new();
     render_generated_file_header(&mut output);
     output.push_str("\n\nimport abc\nimport typing\n\nfrom .. import models\n");
-    if rpc_options || dispatched {
+    if rpc_options || iterators || dispatched {
         output.push_str("\nif typing.TYPE_CHECKING:\n");
     }
+    if rpc_options || iterators {
+        output.push_str("    import collections.abc\n");
+    }
     if rpc_options {
-        output.push_str("    import collections.abc\n    import datetime\n");
+        output.push_str("    import datetime\n");
     }
     if dispatched {
-        if rpc_options {
+        if rpc_options || iterators {
             output.push('\n');
         }
         output.push_str(
@@ -7122,8 +7184,18 @@ fn render_system_nexus_interceptor(services: &[RenderedService<'_>]) -> String {
     let dispatched = operations.iter().any(|(service, operation)| {
         operation_implementation(service, operation, GenerationTarget::Workflow).is_none()
     });
+    let iterators = returns_iterators(&operations, GenerationTarget::Workflow);
+    if iterators || dispatched {
+        output.push_str("\nif typing.TYPE_CHECKING:\n");
+    }
+    if iterators {
+        output.push_str("    import collections.abc\n");
+    }
     if dispatched {
-        output.push_str("\nif typing.TYPE_CHECKING:\n    import temporalio.workflow\n");
+        if iterators {
+            output.push('\n');
+        }
+        output.push_str("    import temporalio.workflow\n");
         output
             .push_str("    from temporalio.worker._interceptor import StartNexusOperationInput\n");
     }
@@ -9096,12 +9168,17 @@ fn function_support_call(
     })
 }
 
-/// The runtime type that a support function decodes a generic output with.
+/// The runtime type that a support function decodes a generic output or a generic item with.
 fn support_output_type(
     operation: &RenderedOperation<'_>,
     implementation: &PlannedMethodImplementation,
     receiver: &str,
 ) -> Option<String> {
+    if let Some(item) = &implementation.returns_items {
+        return (!item.type_parameters.is_empty()).then(|| {
+            operation.runtime_type_expr(&item.model_name, &item.type_parameters, receiver)
+        });
+    }
     (implementation.returns.is_some() && system_nexus_generic_output(operation))
         .then(|| operation.output_type_expr_for(receiver))
 }

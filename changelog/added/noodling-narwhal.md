@@ -1,0 +1,1 @@
+`@nexus.impl` takes `python-returns-items="<field>"` on a resource method. The method and its interceptor hook then return an async iterator of the items in that list field. The Workflow `read` of the Stream SDK fixture uses it.

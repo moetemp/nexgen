@@ -8057,6 +8057,7 @@ fn render_poll_iterator_module(
 }
 
 /// The iterator that an SDK support function returns. `AsyncIterator` has no `aclose`.
+/// Before Python 3.12, a protocol can't inherit from `AsyncIterator`, so it declares the methods.
 const PYTHON_ITEM_ITERATOR: &str = r#"
 import collections.abc
 import typing
@@ -8064,10 +8065,12 @@ import typing
 _ItemT_co = typing.TypeVar("_ItemT_co", covariant=True)
 
 
-class ItemIterator(
-    collections.abc.AsyncIterator[_ItemT_co], typing.Protocol[_ItemT_co]
-):
+class ItemIterator(typing.Protocol[_ItemT_co]):
     """An async iterator of items that a caller can close."""
+
+    def __aiter__(self) -> collections.abc.AsyncIterator[_ItemT_co]: ...
+
+    def __anext__(self) -> collections.abc.Awaitable[_ItemT_co]: ...
 
     def aclose(self) -> collections.abc.Awaitable[None]:
         """End the iteration."""

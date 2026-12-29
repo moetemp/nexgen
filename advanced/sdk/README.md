@@ -54,7 +54,8 @@ The regular `cargo build-examples` command also refreshes these snapshots. The
 language stages of `cargo validate`, also selectable with commands such as
 `cargo validate python`, regenerate them and fail on Git differences. They are
 review artifacts, not standalone projects: they are neither compiled nor
-executed here, and are never copied into SDK checkouts. The SDK stages
+executed here, and are never copied into SDK checkouts. The one exception is
+`_item_iterator.py`, which a Python sample test imports. The SDK stages
 independently regenerate and test bindings against real SDK internals.
 
 The stream snapshot has a `both/` child for Python's workflow and client APIs.
